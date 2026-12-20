@@ -1,4 +1,4 @@
-# Builds gta6-rain-fix.elf with the PS5 payload SDK (https://github.com/ps5-payload-dev/sdk).
+# Builds gta6-dynamic-weather.elf with the PS5 payload SDK (https://github.com/ps5-payload-dev/sdk).
 #   export PS5_PAYLOAD_SDK=/opt/ps5-payload-sdk
 #   make
 #   make test PS5_HOST=192.168.1.50   (sends it to elfldr on port 9021)
@@ -12,7 +12,7 @@ else
     $(error PS5_PAYLOAD_SDK is undefined)
 endif
 
-ELF := gta6-rain-fix.elf
+ELF := gta6-dynamic-weather.elf
 
 CFLAGS := -Wall -Werror -O2
 

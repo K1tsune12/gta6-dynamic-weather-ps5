@@ -1,16 +1,18 @@
-/* GTA VI rain fix for the PS5 (PPSA38500 01.002.002), a payload that stays running.
+/* GTA VI Dynamic Weather for the PS5 (PPSA38500 01.002.002), a payload that stays running.
  *
- * Rain fix: the rainy weather types (rain, shower, drizzle, thunderstorm, tropical storm, thunder)
+ * Rain that falls (always on): the rainy weather types (rain, shower, drizzle, thunderstorm, tropical storm, thunder)
  * point at precipitation presets with zero rain, so the sky gets dark and nothing falls. Every few
  * seconds, while GTA VI runs, this points each dry rainy type at the game's own rainy base preset
  * and gives the thunder types rain particles. Port of KetcappDev/Larp-Universal-Rain-Fix (MIT).
  *
- * Real weather (off by default): with real_weather = 1 in CONFIG_PATH, the current weather of a
- * real place (Open-Meteo, no key needed) is shown in the game. The place is a city name, looked up
- * with Open-Meteo's geocoding, or a latitude and longitude. Every regional weather type is
- * pointed at the matching base preset and particles, so whatever the game picks looks like the
- * real sky. Turning it off puts every type back as it was. The file is read every few seconds,
- * so it can be switched with the game open.
+ * Weather mode (weather = in CONFIG_PATH, the game's own by default):
+ *   real: the current weather of a real place (Open-Meteo, no key needed). The place is a city
+ *         name, looked up with Open-Meteo's geocoding, or a latitude and longitude.
+ *   sun, clouds, overcast, fog, drizzle, light rain, rain, heavy rain, thunderstorm: that look,
+ *         all the time.
+ * Every regional weather type is pointed at the matching base preset and particles, so whatever
+ * the game picks looks the same. Going back to the game's own weather puts every type back as it
+ * was. The file is read every few seconds, so it can be switched with the game open.
  *
  * Only memory is changed, never a game file. If the game code does not match, nothing is written.
  */
@@ -25,6 +27,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/select.h>
 #include <sys/socket.h>
 #include <sys/sysctl.h>
@@ -35,10 +38,10 @@
 #include <ps5/kernel.h>
 #include <ps5/mdbg.h>
 
-#define VERSION "1.3"
-#define LOG_PATH "/data/gta6-rain-fix.log"
-#define CONFIG_PATH "/data/gta6-rain-fix.ini"
-#define SNAP_PATH "/data/gta6-rain-fix.snap" /* original types while real weather is shown */
+#define VERSION "1.4"
+#define LOG_PATH "/data/gta6-dynamic-weather.log"
+#define CONFIG_PATH "/data/gta6-dynamic-weather.ini"
+#define SNAP_PATH "/data/gta6-dynamic-weather.snap" /* original types while another weather is shown */
 #define SINGLE_PORT 9098                     /* bound on loopback so a second copy exits */
 
 /* Game addresses (no ASLR on this jailbreak) */
@@ -95,8 +98,19 @@ static time_t mono(void) {
 
 /* ---------- config ---------- */
 
+enum { MODE_GAME, MODE_REAL, MODE_FIXED };
+
+/* The looks "weather =" can hold, as the WMO code target_for() turns into that look */
+static const struct {
+    const char *name;
+    int code;
+} LOOKS[] = {{"sun", 0},           {"clouds", 2}, {"overcast", 3},   {"fog", 45},          {"drizzle", 51},
+             {"light rain", 61},   {"rain", 63},  {"heavy rain", 65}, {"thunderstorm", 95}};
+
 typedef struct {
-    int real_weather;
+    int mode;         /* MODE_GAME, MODE_REAL or MODE_FIXED */
+    int fixed_code;   /* the look's WMO code with MODE_FIXED */
+    char unknown[32]; /* a "weather =" value that is none of the above */
     char city[96];   /* looked up with Open-Meteo's geocoding when set */
     char country[3]; /* optional ISO 3166 code to pick the right city, like BR or US */
     int has_coords;  /* latitude and longitude both given */
@@ -105,13 +119,15 @@ typedef struct {
 } config_t;
 
 static const char DEFAULT_CONFIG[] =
-    "# GTA VI rain fix settings. Read every few seconds, no restart needed.\n"
+    "# GTA VI Dynamic Weather settings. Read every few seconds, no restart needed.\n"
     "#\n"
-    "# real_weather = 1 shows the current weather of the place below in the game\n"
-    "# (sun, clouds, fog, drizzle, rain, storm). 0 leaves the game's own weather.\n"
-    "real_weather = 0\n"
+    "# weather = game          the game's own weather (rain still falls when it rains)\n"
+    "# weather = real          the current weather of the place below\n"
+    "# weather = <look>        always that look: sun, clouds, overcast, fog, drizzle,\n"
+    "#                         light rain, rain, heavy rain or thunderstorm\n"
+    "weather = game\n"
     "\n"
-    "# The place to follow: a city name, in any language, accents are fine.\n"
+    "# For weather = real. The place to follow: a city name, in any language, accents are fine.\n"
     "# Add a two-letter country code when the name exists in more than one country.\n"
     "#   city = Curitiba\n"
     "#   city = Springfield\n"
@@ -127,7 +143,7 @@ static const char DEFAULT_CONFIG[] =
     "refresh_minutes = 15\n";
 
 static void read_config(config_t *c) {
-    int got_lat = 0, got_lon = 0;
+    int got_lat = 0, got_lon = 0, got_mode = 0, legacy_real = 0;
     memset(c, 0, sizeof(*c));
     c->refresh_min = 15;
     FILE *f = fopen(CONFIG_PATH, "r");
@@ -153,6 +169,21 @@ static void read_config(config_t *c) {
         size_t vl = strlen(val);
         while (vl && (val[vl - 1] == '\n' || val[vl - 1] == '\r' || val[vl - 1] == ' ' || val[vl - 1] == '\t'))
             val[--vl] = 0;
+        if (strcmp(key, "weather") == 0) {
+            got_mode = 1;
+            c->unknown[0] = 0;
+            if (strcasecmp(val, "game") == 0) {
+                c->mode = MODE_GAME;
+            } else if (strcasecmp(val, "real") == 0) {
+                c->mode = MODE_REAL;
+            } else {
+                c->mode = MODE_GAME;
+                for (size_t i = 0; i < sizeof(LOOKS) / sizeof(LOOKS[0]); i++)
+                    if (strcasecmp(val, LOOKS[i].name) == 0) c->mode = MODE_FIXED, c->fixed_code = LOOKS[i].code;
+                if (c->mode == MODE_GAME) snprintf(c->unknown, sizeof(c->unknown), "%s", val);
+            }
+            continue;
+        }
         if (strcmp(key, "city") == 0) {
             snprintf(c->city, sizeof(c->city), "%s", val);
             continue;
@@ -164,13 +195,14 @@ static void read_config(config_t *c) {
         char *end;
         double d = strtod(val, &end);
         if (end == val) continue;
-        if (strcmp(key, "real_weather") == 0) c->real_weather = d != 0;
+        if (strcmp(key, "real_weather") == 0) legacy_real = d != 0; /* the switch of 1.1 to 1.3 */
         else if (strcmp(key, "latitude") == 0 && d >= -90 && d <= 90) c->lat = d, got_lat = 1;
         else if (strcmp(key, "longitude") == 0 && d >= -180 && d <= 180) c->lon = d, got_lon = 1;
         else if (strcmp(key, "refresh_minutes") == 0 && d >= 5 && d <= 180) c->refresh_min = (int)d;
     }
     fclose(f);
     c->has_coords = got_lat && got_lon;
+    if (!got_mode && legacy_real) c->mode = MODE_REAL;
 }
 
 /* ---------- real weather ---------- */
@@ -255,7 +287,7 @@ static const char *http_get(const char *host, const char *path, const char **why
     }
     char req[640];
     int n = snprintf(req, sizeof(req),
-                     "GET %s HTTP/1.0\r\nHost: %s\r\nUser-Agent: gta6-rain-fix/" VERSION
+                     "GET %s HTTP/1.0\r\nHost: %s\r\nUser-Agent: gta6-dynamic-weather/" VERSION
                      "\r\nConnection: close\r\n\r\n",
                      path, host);
     if (n <= 0 || n >= (int)sizeof(req) || send(s, req, (size_t)n, 0) != n) {
@@ -472,7 +504,7 @@ static void report_wr_fails(void) {
     static int said;
     if (wr_fails && !said) {
         log_line("writing to the game failed %d times (errno %d)%s", wr_fails, wr_errno,
-                 mdbg_refused ? ": real weather needs ps5debug running" : "");
+                 mdbg_refused ? ": writes need ps5debug-NG running" : "");
         said = 1;
     }
     if (!wr_fails && wr_oks && said) {
@@ -686,7 +718,7 @@ int main(void) {
         log_line("another copy is already running, exiting");
         return 0;
     }
-    log_line("GTA VI rain fix v" VERSION " started");
+    log_line("GTA VI Dynamic Weather v" VERSION " started");
     signal(SIGPIPE, SIG_IGN); /* a closed ps5debug socket must not end the payload */
     /* Writing to another process with mdbg needs the debugger's authid (as ps5debug does) */
     uint64_t own = kernel_get_ucred_authid(getpid());
@@ -696,7 +728,7 @@ int main(void) {
         kernel_set_ucred_caps(getpid(), (uint8_t *)all_caps) != 0)
         log_line("could not take the debugger rights (authid was 0x%016llx)", (unsigned long long)own);
 
-    int last_pid = 0, warned = 0, painted = 0, was_on = -1;
+    int last_pid = 0, warned = 0, painted = 0, was_mode = -1;
     int code = -1, fail_streak = 0;
     time_t next_fetch = 0, last_good = 0;
     /* The place: a looked up city, or the coordinates from the file */
@@ -710,16 +742,25 @@ int main(void) {
         config_t cfg;
         read_config(&cfg);
         time_t now = mono();
-        if (cfg.real_weather != was_on) {
-            log_line("real weather %s (every %d min)", cfg.real_weather ? "on" : "off", cfg.refresh_min);
-            was_on = cfg.real_weather;
+        int mode_key = cfg.mode * 1000 + (cfg.mode == MODE_FIXED ? cfg.fixed_code : 0) + (cfg.unknown[0] ? 999 : 0);
+        if (mode_key != was_mode) {
+            if (cfg.unknown[0])
+                log_line("weather: \"%s\" is not a weather this knows, showing the game's own", cfg.unknown);
+            else if (cfg.mode == MODE_REAL)
+                log_line("weather: real (every %d min)", cfg.refresh_min);
+            else if (cfg.mode == MODE_FIXED)
+                log_line("weather: always %s", target_for(cfg.fixed_code).name);
+            else
+                log_line("weather: the game's own");
+            was_mode = mode_key;
             next_fetch = 0;
         }
+        int real = cfg.mode == MODE_REAL;
 
         /* Where to ask for: the city (looked up once per name) or the coordinates */
         int have_place = 0;
         double lat = 0, lon = 0;
-        if (cfg.real_weather && cfg.city[0]) {
+        if (real && cfg.city[0]) {
             char key[sizeof(geo_for)];
             snprintf(key, sizeof(key), "%s|%s", cfg.city, cfg.country);
             if (strcmp(key, geo_for) != 0) {
@@ -745,13 +786,13 @@ int main(void) {
                 lon = geo_lon;
             }
             place_warned = 0;
-        } else if (cfg.real_weather && cfg.has_coords) {
+        } else if (real && cfg.has_coords) {
             have_place = 1;
             lat = cfg.lat;
             lon = cfg.lon;
             place_warned = 0;
-        } else if (cfg.real_weather && !place_warned) {
-            log_line("real weather needs a city or a latitude and longitude in " CONFIG_PATH);
+        } else if (real && !place_warned) {
+            log_line("weather = real needs a city or a latitude and longitude in " CONFIG_PATH);
             place_warned = 1;
         }
         if (have_place && (lat != used_lat || lon != used_lon)) {
@@ -763,7 +804,7 @@ int main(void) {
         }
 
         /* Ask for the weather when it is due, even with the game closed, so it is ready */
-        if (cfg.real_weather && have_place && now >= next_fetch) {
+        if (real && have_place && now >= next_fetch) {
             const char *why = "";
             int c = fetch_weather(lat, lon, &why);
             if (c >= 0) {
@@ -780,7 +821,9 @@ int main(void) {
         }
         /* Old news after two hours without an answer: the game's own weather again */
         int have_weather = have_place && code >= 0 && last_good && now - last_good < 2 * 3600;
-        target_t want = cfg.real_weather && have_weather ? target_for(code) : (target_t){-1, 0, ""};
+        target_t want = (target_t){-1, 0, ""};
+        if (cfg.mode == MODE_FIXED) want = target_for(cfg.fixed_code);
+        else if (real && have_weather) want = target_for(code);
 
         int pid = find_game();
         if (pid != last_pid) {
@@ -820,7 +863,7 @@ int main(void) {
                         }
                         int changed = paint(pid, &want);
                         if (want.base != shown.base || want.particles != shown.particles) {
-                            log_line("showing real weather: %s (%d fields)", want.name, changed);
+                            log_line("showing %s%s (%d fields)", real ? "real weather: " : "", want.name, changed);
                             shown = want;
                         }
                     } else {

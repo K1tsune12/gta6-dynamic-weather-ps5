@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.4
+
+- New name: GTA VI Dynamic Weather (it was "GTA VI rain fix"). The payload, settings, log and
+  saved originals are now `gta6-dynamic-weather.*`.
+- `weather =` picks the weather: `game` (default), `real`, or one look all the time (`sun`,
+  `clouds`, `overcast`, `fog`, `drizzle`, `light rain`, `rain`, `heavy rain`, `thunderstorm`).
+  `real_weather = 1` from older settings still means `real`.
+
 ## 1.3
 
 - Real weather can follow a city by name (`city`, optional `country`), looked up with Open-Meteo's

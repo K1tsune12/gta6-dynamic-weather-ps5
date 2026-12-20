@@ -1,15 +1,16 @@
-# GTA VI Rain Fix for PS5
+# GTA VI Dynamic Weather for PS5
 
-A small payload for **GTA VI on a jailbroken PS5** that brings the rain back, and can optionally
-make the in-game sky match the real weather outside your window.
+A small payload for **GTA VI on a jailbroken PS5** that brings the rain back and lets you choose
+the weather: the game's own, the real weather of your city, or one look all the time.
 
-- **Rain fix (always on).** In the current build, most rainy weather types point at presets with
-  no rain at all: the sky goes dark, a few drops fall and that is it. The payload points them back
-  at the game's own rainy presets, so rain, showers and thunderstorms actually pour again.
-- **Real weather (optional).** Write the name of your city, and the payload asks
+- **Rain that actually falls (always on).** In the current build, most rainy weather types point
+  at presets with no rain at all: the sky goes dark, a few drops fall and that is it. The payload
+  points them back at the game's own rainy presets, so rain, showers and thunderstorms pour again.
+- **Real weather.** Write the name of your city, and the payload asks
   [Open-Meteo](https://open-meteo.com/) (free, no account, no key) what the sky looks like there
   right now. Sun, clouds, fog, drizzle, rain or a thunderstorm in that city means the same in
   Leonida.
+- **Your own weather.** Pick one look (a sunny day, thick fog, a thunderstorm...) and keep it.
 
 It only touches the game's memory while it runs. No game file is changed, and if the game's code
 is not the exact version it knows, it writes nothing at all.
@@ -30,7 +31,7 @@ runs inside a system process that is allowed to write, so the payload hands each
 `127.0.0.1:744`. Without ps5debug-NG the payload keeps running and says so in its log:
 
 ```
-writing to the game failed 200 times (errno 1): real weather needs ps5debug running
+writing to the game failed 200 times (errno 1): writes need ps5debug-NG running
 ```
 
 As soon as ps5debug-NG is up, the next write works and the log says
@@ -38,24 +39,27 @@ As soon as ps5debug-NG is up, the next write works and the log says
 
 ## Install
 
-1. Download `gta6-rain-fix.elf` from the [latest release](../../releases/latest).
+1. Download `gta6-dynamic-weather.elf` from the [latest release](../../releases/latest).
 2. Send it to your ELF loader like any other payload, for example with an autoloader, a payload
-   manager, or `nc <ps5-ip> 9021 < gta6-rain-fix.elf`.
+   manager, or `nc <ps5-ip> 9021 < gta6-dynamic-weather.elf`.
 3. Load ps5debug-NG too, if it is not already in your autoloader.
 
 The payload stays in the background and waits for the game, so it can start at boot, before or
 after GTA VI. A second copy notices the first one and exits.
 
-## Real weather
+## Settings
 
-Real weather is **off** by default. On the first run the payload writes its settings file to
-`/data/gta6-rain-fix.ini`. Edit it over FTP:
+On the first run the payload writes its settings file to `/data/gta6-dynamic-weather.ini`. Edit it
+over FTP. It is read every 5 seconds, so every change works with the game open.
 
 ```ini
-# real_weather = 1 shows the current weather of the place below in the game
-real_weather = 1
+# weather = game          the game's own weather (rain still falls when it rains)
+# weather = real          the current weather of the place below
+# weather = <look>        always that look: sun, clouds, overcast, fog, drizzle,
+#                         light rain, rain, heavy rain or thunderstorm
+weather = real
 
-# The place to follow: a city name, in any language, accents are fine.
+# For weather = real. The place to follow: a city name, in any language, accents are fine.
 # Add a two-letter country code when the name exists in more than one country.
 city = Curitiba
 country = BR
@@ -68,8 +72,18 @@ country = BR
 refresh_minutes = 15
 ```
 
-The file is read every 5 seconds, so you can switch it on and off, or move to another city, with
-the game open.
+### `weather`
+
+| Value | What you get |
+| --- | --- |
+| `game` (default) | The game's own weather cycle, with the rain working |
+| `real` | The current weather of `city` (or `latitude` / `longitude`) |
+| `sun`, `clouds`, `overcast`, `fog` | That sky, all the time |
+| `drizzle`, `light rain`, `rain`, `heavy rain`, `thunderstorm` | That rain, all the time |
+
+An unknown value is named in the log, and the game's own weather is shown until it is fixed.
+
+### The place, for `weather = real`
 
 - **`city`** is looked up once with Open-Meteo's free
   [geocoding](https://open-meteo.com/en/docs/geocoding-api), and the log shows what was found, for
@@ -78,46 +92,51 @@ the game open.
 - **`latitude` / `longitude`** are for a spot that is not a city, or for when you would rather not
   look anything up. Right-click the place in Google Maps or OpenStreetMap to copy them.
 
-### How the weather maps to the game
+How the real sky maps to the game:
 
 | Open-Meteo (WMO) code | Real sky | In the game |
 | --- | --- | --- |
-| 0, 1 | Clear, mainly clear | Sunny |
+| 0, 1 | Clear, mainly clear | Sun |
 | 2 | Partly cloudy | Clouds |
 | 3 | Overcast | Overcast |
 | 45, 48 | Fog | Fog |
 | 51 to 57 | Drizzle | Drizzle |
-| 61, 80 | Light rain, light showers | Shower |
+| 61, 80 | Light rain, light showers | Light rain |
 | 63, 66, 81 | Rain, freezing rain, showers | Rain |
 | 71 to 77, 85, 86 | Snow | Rain (Leonida has no snow) |
 | 65, 67, 82 | Heavy rain | Heavy rain |
 | 95, 96, 99 | Thunderstorm | Thunderstorm |
 
-Good to know:
+### Good to know
 
-- The change is instant, not a slow blend, and it also applies during missions.
-- Only the weather follows the real world. The time of day is still the game's own.
-- If the weather service cannot be reached for two hours, the game's own weather comes back.
-- Turning real weather off puts every weather type back the way the game had it. The originals
-  are also saved to `/data/gta6-rain-fix.snap`, so a restarted payload can still restore them.
+- A change is instant, not a slow blend, and it also applies during missions.
+- Only the weather changes. The time of day is still the game's own.
+- With `weather = real`, if the weather service cannot be reached for two hours, the game's own
+  weather comes back until it answers again.
+- Going back to `weather = game` puts every weather type back the way the game had it. The
+  originals are also saved to `/data/gta6-dynamic-weather.snap`, so a restarted payload can still
+  restore them.
+- Settings from 1.1 to 1.3 (`real_weather = 1`) still work and mean `weather = real`.
 
 ## Files on the PS5
 
 | Path | What it is |
 | --- | --- |
-| `/data/gta6-rain-fix.ini` | Settings (created on the first run) |
-| `/data/gta6-rain-fix.log` | What the payload did and when |
-| `/data/gta6-rain-fix.snap` | The original weather types while real weather is shown |
+| `/data/gta6-dynamic-weather.ini` | Settings (created on the first run) |
+| `/data/gta6-dynamic-weather.log` | What the payload did and when |
+| `/data/gta6-dynamic-weather.snap` | The original weather types while another weather is shown |
 
 A typical log:
 
 ```
-GTA VI rain fix v1.3 started
-real weather on (every 15 min)
+GTA VI Dynamic Weather v1.4 started
+weather: real (every 15 min)
 city: Curitiba, Paraná, Brazil (-25.4278, -49.2731)
 real weather: code 0 (sun)
 game process 106
-showing real weather: sun (200 fields)
+showing real weather: sun (206 fields)
+weather: always thunderstorm
+showing thunderstorm (302 fields)
 ```
 
 ## Building
@@ -152,18 +171,18 @@ preset (the look, with its rain amount) and a particle set.
 Base types: 1 sunny, 2 misty, 3 fog, 4 clouds, 5 overcast, 7 drizzle, 8 rain, 9 dry thunder,
 10 thunderstorm, 11 hurricane, 12 shower, 14 sandstorm.
 
-- **Rain fix:** every regional type whose kind is rainy (rain, heavy rain, shower, drizzle,
+- **Rain:** every regional type whose kind is rainy (rain, heavy rain, shower, drizzle,
   thunderstorm, tropical storm, thunder) but whose preset has zero rain is pointed at the matching
   base preset. Thunder types with no particles get the storm particles.
-- **Real weather:** every regional type is pointed at the base preset and particles of the real
-  sky, so whichever type the game picks next looks the same.
+- **Real or chosen weather:** every regional type is pointed at the base preset and particles of
+  that look, so whichever type the game picks next looks the same.
 
 The PS5 addresses are the PC 1.0.2.1 ones plus `0x3050b80`.
 
 ## Credits
 
 - [KetcappDev/Larp-Universal-Rain-Fix](https://github.com/KetcappDev/Larp-Universal-Rain-Fix)
-  (MIT): the rain fix idea and logic, ported here to the PS5.
+  (MIT): the rain idea and logic, ported here to the PS5.
 - [sov87/larp-weather-fix](https://github.com/sov87/larp-weather-fix) (GPL-3.0): the PC weather
   globals that led to the PS5 addresses.
 - [ps5-payload-dev/sdk](https://github.com/ps5-payload-dev/sdk) (GPL-3.0): the payload SDK.
@@ -173,7 +192,7 @@ The PS5 addresses are the PC 1.0.2.1 ones plus `0x3050b80`.
 
 ## License
 
-[GPL-3.0](LICENSE). The rain fix logic comes from Larp-Universal-Rain-Fix, under the MIT License:
+[GPL-3.0](LICENSE). The rain logic comes from Larp-Universal-Rain-Fix, under the MIT License:
 Copyright (c) 2026 Larp-Universal-Rain-Fix contributors.
 
 This is a fan project, not affiliated with Rockstar Games, Take-Two or Sony. Use it on a console
