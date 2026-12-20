@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- `weather = hurricane`: the game's own hurricane preset with storm particles. Real weather never
+  picks it, since no WMO code means a hurricane.
+
 ## 1.4
 
 - New name: GTA VI Dynamic Weather (it was "GTA VI rain fix"). The payload, settings, log and

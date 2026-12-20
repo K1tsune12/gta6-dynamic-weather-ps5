@@ -56,7 +56,7 @@ over FTP. It is read every 5 seconds, so every change works with the game open.
 # weather = game          the game's own weather (rain still falls when it rains)
 # weather = real          the current weather of the place below
 # weather = <look>        always that look: sun, clouds, overcast, fog, drizzle,
-#                         light rain, rain, heavy rain or thunderstorm
+#                         light rain, rain, heavy rain, thunderstorm or hurricane
 weather = real
 
 # For weather = real. The place to follow: a city name, in any language, accents are fine.
@@ -80,6 +80,7 @@ refresh_minutes = 15
 | `real` | The current weather of `city` (or `latitude` / `longitude`) |
 | `sun`, `clouds`, `overcast`, `fog` | That sky, all the time |
 | `drizzle`, `light rain`, `rain`, `heavy rain`, `thunderstorm` | That rain, all the time |
+| `hurricane` | The game's hurricane, the strongest weather it has, all the time |
 
 An unknown value is named in the log, and the game's own weather is shown until it is fixed.
 

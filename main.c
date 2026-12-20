@@ -99,13 +99,15 @@ static time_t mono(void) {
 /* ---------- config ---------- */
 
 enum { MODE_GAME, MODE_REAL, MODE_FIXED };
+#define CODE_HURRICANE 1000 /* outside the WMO codes (0 to 99) */
 
 /* The looks "weather =" can hold, as the WMO code target_for() turns into that look */
 static const struct {
     const char *name;
     int code;
 } LOOKS[] = {{"sun", 0},           {"clouds", 2}, {"overcast", 3},   {"fog", 45},          {"drizzle", 51},
-             {"light rain", 61},   {"rain", 63},  {"heavy rain", 65}, {"thunderstorm", 95}};
+             {"light rain", 61},   {"rain", 63},  {"heavy rain", 65}, {"thunderstorm", 95},
+             {"hurricane", CODE_HURRICANE}};
 
 typedef struct {
     int mode;         /* MODE_GAME, MODE_REAL or MODE_FIXED */
@@ -124,7 +126,7 @@ static const char DEFAULT_CONFIG[] =
     "# weather = game          the game's own weather (rain still falls when it rains)\n"
     "# weather = real          the current weather of the place below\n"
     "# weather = <look>        always that look: sun, clouds, overcast, fog, drizzle,\n"
-    "#                         light rain, rain, heavy rain or thunderstorm\n"
+    "#                         light rain, rain, heavy rain, thunderstorm or hurricane\n"
     "weather = game\n"
     "\n"
     "# For weather = real. The place to follow: a city name, in any language, accents are fine.\n"
@@ -231,6 +233,8 @@ static target_t target_for(int code) {
         t.base = B_THUNDERSTORM; t.particles = HEAVY_PARTICLES; t.name = "heavy rain"; break;
     case 95: case 96: case 99:
         t.base = B_THUNDERSTORM; t.particles = STORM_PARTICLES; t.name = "thunderstorm"; break;
+    case CODE_HURRICANE: /* no WMO code, only "weather = hurricane" */
+        t.base = B_HURRICANE; t.particles = STORM_PARTICLES; t.name = "hurricane"; break;
     default: break;
     }
     return t;
@@ -742,7 +746,7 @@ int main(void) {
         config_t cfg;
         read_config(&cfg);
         time_t now = mono();
-        int mode_key = cfg.mode * 1000 + (cfg.mode == MODE_FIXED ? cfg.fixed_code : 0) + (cfg.unknown[0] ? 999 : 0);
+        int mode_key = cfg.mode * 10000 + (cfg.mode == MODE_FIXED ? cfg.fixed_code : 0) + (cfg.unknown[0] ? 999 : 0);
         if (mode_key != was_mode) {
             if (cfg.unknown[0])
                 log_line("weather: \"%s\" is not a weather this knows, showing the game's own", cfg.unknown);
