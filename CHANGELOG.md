@@ -6,6 +6,8 @@
   through the game's own timed weather change (the one missions use). 1.5 waited for the game's
   next weather change and, after 10 minutes, switched with a jump; that jump is gone.
 - `transition_seconds` (5 to 600, default 30) sets how long the blend takes.
+- The blend also works while the game is in the middle of a weather change of its own (those take
+  many minutes), and loading the payload with the game open blends instead of switching at once.
 
 ## 1.5
 
