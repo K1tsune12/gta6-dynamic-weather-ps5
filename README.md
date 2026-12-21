@@ -13,8 +13,8 @@ the weather: the game's own, the real weather of your city, or one look all the 
   right now. Sun, clouds, fog, drizzle, rain or a thunderstorm in that city means the same in
   Leonida.
 - **Your own weather.** Pick one look (a sunny day, thick fog, a thunderstorm...) and keep it.
-- **Smooth changes.** A new look comes in through the game's own weather blend instead of
-  popping in.
+- **Smooth changes.** A new look blends in over 30 seconds (you can set how long), through the
+  game's own timed weather change, the one missions use. The sky never jumps.
 
 It only touches the game's memory while it runs. No game file is changed, and if the game's code
 is not the exact version it knows, it writes nothing at all.
@@ -76,6 +76,9 @@ country = BR
 
 # How often to ask for the weather, in minutes (5 to 180)
 refresh_minutes = 15
+
+# How long a change of weather takes on screen, in seconds (5 to 600)
+transition_seconds = 30
 ```
 
 ### `weather`
@@ -116,12 +119,11 @@ How the real sky maps to the game:
 
 ### Good to know
 
-- A change comes in smoothly. The game always shows two weather types, the one it blends from
-  and the one it blends to; those two are left alone, and every other type gets the new look. At
-  the game's next weather change it blends into the new look on its own. If the game keeps the
-  same weather for 10 minutes, the two on screen switch anyway (that one change is instant).
-  Right after the game starts or a save loads, everything switches at once, while nobody is
-  looking at the sky.
+- A change blends in over `transition_seconds` (30 by default). If the game is already blending
+  into another weather, or a mission is running a weather change of its own, the blend starts
+  right after it. The blend stops while the game is paused. Right after the game starts or a
+  save loads, everything changes at once, while nobody is looking at the sky.
+- A change asked for in the middle of a blend waits for that blend to end and then blends again.
 - Changes also apply during missions.
 - Only the weather changes. The time of day is still the game's own.
 - With `weather = real`, if the weather service cannot be reached for two hours, the game's own
@@ -142,7 +144,7 @@ How the real sky maps to the game:
 A typical log:
 
 ```
-GTA VI Dynamic Weather v1.5 started
+GTA VI Dynamic Weather v1.6 started
 weather: real (every 15 min)
 city: Curitiba, Paraná, Brazil (-25.4278, -49.2731)
 real weather: code 0 (sun)
@@ -150,8 +152,9 @@ game process 106
 40 weather fields mended: rainy types rain under a rainy sky
 showing real weather: sun (206 fields)
 weather: always rain
-showing rain (402 fields; the weather on screen changes at the game's next weather change)
-the weather on screen switched with the game's own change
+showing rain (402 fields; the weather on screen blends in)
+the weather on screen blends in over 30 s
+the weather on screen finished blending
 ```
 
 ## Building
@@ -183,6 +186,10 @@ preset (the look, with its rain amount) and a particle set.
 | Preset pointer | record `+0x28` (preset `+0x18` is the rain amount) |
 | Pointer to the kind's name hash | record `+0x30` |
 | The two types on screen (s32: blending from, blending to) | `0x0db96d10`, `0x0db96d14` |
+| Timed change: target type (s32, -1 = none) | `0x0db96d30` |
+| Timed change: length, time left (float, ms), progress (0 to 1) | `0x0db96d34`, `0x0db96d38`, `0x0db96d3c` |
+| Timed change: hold the target when done (byte) | `0x0db96d45` |
+| Type held by a script (s32, -1 = the game's cycle) | `0x0db96d4c` |
 | Code check | 7 bytes at `0x018f27bb`: `48 8b 05 76 42 2a 0c` |
 
 Base types: 1 sunny, 2 misty, 3 fog, 4 clouds, 5 overcast, 7 drizzle, 8 rain, 9 dry thunder,
@@ -196,8 +203,13 @@ Base types: 1 sunny, 2 misty, 3 fog, 4 clouds, 5 overcast, 7 drizzle, 8 rain, 9 
   types, including every rain, heavy rain, thunder and thunderstorm type.
 - **Real or chosen weather:** every regional type is pointed at the base preset and particles of
   that look, so whichever type the game picks next looks the same. A rainy look also takes the
-  atmosphere modifiers off; any other look keeps each type's own. The two types on screen wait
-  for the game's next change (see Good to know).
+  atmosphere modifiers off; any other look keeps each type's own.
+- **Smooth changes:** writing the new look into the type on screen would make the sky jump, so
+  that type is left alone. A helper type (one of the same kind, not on screen) gets the new look,
+  and the payload starts the game's own timed change into it, with "hold when done" set: the
+  game blends the screen into the helper and then holds it. Now the old type is not shown, so it
+  gets the new look too, and the hold goes back to what it was (the game's cycle, or the type a
+  mission holds). The game shows the old type again, which now looks just like the helper.
 
 The PS5 addresses are the PC 1.0.2.1 ones plus `0x3050b80`.
 

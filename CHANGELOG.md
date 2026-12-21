@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.6
+
+- Smooth changes without waiting: the weather on screen now blends into a new look right away,
+  through the game's own timed weather change (the one missions use). 1.5 waited for the game's
+  next weather change and, after 10 minutes, switched with a jump; that jump is gone.
+- `transition_seconds` (5 to 600, default 30) sets how long the blend takes.
+
 ## 1.5
 
 - Rain under a rainy sky: 40 rainy types (every rain, heavy rain, thunder and thunderstorm type,
