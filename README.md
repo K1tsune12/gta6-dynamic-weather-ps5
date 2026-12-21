@@ -119,9 +119,10 @@ How the real sky maps to the game:
 
 ### Good to know
 
-- A change blends in over `transition_seconds` (30 by default). If the game is already blending
-  into another weather, or a mission is running a weather change of its own, the blend starts
-  right after it. The blend stops while the game is paused. Right after the game starts or a
+- A change blends in over `transition_seconds` (30 by default), even while the game is in the
+  middle of a weather change of its own (those take many minutes). If a mission is running a
+  timed weather change, the blend starts right after it. The blend stops while the game is
+  paused. Loading the payload with the game open blends too. Right after the game starts or a
   save loads, everything changes at once, while nobody is looking at the sky.
 - A change asked for in the middle of a blend waits for that blend to end and then blends again.
 - Changes also apply during missions.

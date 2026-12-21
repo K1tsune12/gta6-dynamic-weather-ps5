@@ -621,6 +621,7 @@ static int set_field(int pid, uint32_t i, int off, const void *val, size_t len) 
 
 typedef struct {
     int32_t prev, next; /* the types shown: the game blends from prev to next */
+    float interp;       /* how far: 1 = only next is shown (prev stays set) */
     int32_t target;     /* type of a timed change, -1 = none */
     int32_t forced;     /* type held by a script (or by us), -1 = the game's own cycle */
 } wx_t;
@@ -630,6 +631,7 @@ static int wx_read(int pid, wx_t *w) {
     if (!rd(pid, WX_STATE, b, sizeof(b))) return 0;
     memcpy(&w->prev, b, 4);
     memcpy(&w->next, b + 4, 4);
+    memcpy(&w->interp, b + 8, 4);
     memcpy(&w->target, b + (WX_TARGET - WX_STATE), 4);
     memcpy(&w->forced, b + (WX_FORCED - WX_STATE), 4);
     return 1;
@@ -648,13 +650,20 @@ static int bases_ok(int pid) {
     return 1;
 }
 
-/* Rain fix pass over the loaded table (kept in step with what is written), except the types skip_a and
- * skip_b (on screen, -1 for none), which the next pass after the game moves on gets.
+/* Types shown now (-1 for none): they are left alone, so the sky never jumps */
+static int skips[3] = {-1, -1, -1};
+
+static int skipped(uint32_t i) {
+    return (int)i == skips[0] || (int)i == skips[1] || (int)i == skips[2];
+}
+
+/* Rain fix pass over the loaded table (kept in step with what is written), except the types shown,
+ * which a later pass gets.
  * Returns the number of fields changed. */
-static int repair(int pid, int skip_a, int skip_b) {
+static int repair(int pid) {
     int changed = 0;
     for (uint32_t i = FIRST_REGIONAL; i < tab_n; i++) {
-        if ((int)i == skip_a || (int)i == skip_b) continue;
+        if (skipped(i)) continue;
         uint8_t *rec = table + i * TYPE_SIZE;
         uint64_t kind_ptr, preset = rec_preset(table, i);
         uint32_t kind = 0, particles = rec_particles(table, i), atmos = rec_atmos(table, i);
@@ -783,15 +792,14 @@ static int give_look(int pid, uint32_t i, look_t l) {
 }
 
 /* Give every regional type its look (the target, or the game's own when tg is NULL), except the
- * types skip_a and skip_b (shown now, -1 for none). Returns the number of fields written; *left gets
- * the number of types still waiting. */
-static int apply(int pid, const target_t *tg, int skip_a, int skip_b, int *left) {
+ * types shown. Returns the number of fields written; *left gets the number of types still waiting. */
+static int apply(int pid, const target_t *tg, int *left) {
     int changed = 0;
     *left = 0;
     for (uint32_t i = FIRST_REGIONAL; i < tab_n; i++) {
         look_t l = wanted(i, tg);
         if (same_look(look_of(i), l)) continue;
-        if ((int)i == skip_a || (int)i == skip_b) {
+        if (skipped(i)) {
             (*left)++;
             continue;
         }
@@ -808,21 +816,24 @@ static int apply(int pid, const target_t *tg, int skip_a, int skip_b, int *left)
  * mission holds), which now looks just like the helper. Nothing jumps. */
 static struct {
     int on;
-    uint32_t shown, helper;
-    int32_t forced; /* the hold before the change */
+    int prev, next;    /* the types shown when it started (prev -1 when only next was shown) */
+    int32_t wprev, wnext; /* the game's prev and next then, as they were */
+    uint32_t helper;
+    int32_t forced;    /* the hold before the change */
     time_t since;
     int secs;
 } sw;
 
-static int switch_start(int pid, const wx_t *w, const target_t *tg, int secs) {
-    uint32_t x = (uint32_t)w->prev, h = 0;
+/* Blend the screen into next's wanted look. prev is shown too when prev_shown is set. */
+static int switch_start(int pid, const wx_t *w, int prev_shown, const target_t *tg, int secs) {
+    uint32_t x = (uint32_t)w->next, h = 0;
     uint64_t kind = 0;
     memcpy(&kind, table + x * TYPE_SIZE + TYPE_KIND, 8);
     /* A helper of the same kind, so the game's idea of the weather (rain or not) stays the same */
     for (uint32_t i = FIRST_REGIONAL; i < tab_n && !h; i++)
-        if (i != x && memcmp(table + i * TYPE_SIZE + TYPE_KIND, &kind, 8) == 0) h = i;
+        if (i != x && (int32_t)i != w->prev && memcmp(table + i * TYPE_SIZE + TYPE_KIND, &kind, 8) == 0) h = i;
     for (uint32_t i = FIRST_REGIONAL; i < tab_n && !h; i++)
-        if (i != x) h = i;
+        if (i != x && (int32_t)i != w->prev) h = i;
     if (!h) return 0;
     look_t l = wanted(x, tg);
     give_look(pid, h, l);
@@ -833,7 +844,10 @@ static int switch_start(int pid, const wx_t *w, const target_t *tg, int secs) {
     if (!wr(pid, WX_TIMER, timer, sizeof(timer)) || !wr(pid, WX_PERSIST, &persist, 1) || !wr(pid, WX_TARGET, &target, 4))
         return 0;
     sw.on = 1;
-    sw.shown = x;
+    sw.next = (int)x;
+    sw.prev = prev_shown ? regional(w->prev) : -1;
+    sw.wprev = w->prev;
+    sw.wnext = w->next;
     sw.helper = h;
     sw.forced = w->forced;
     sw.since = time(NULL);
@@ -851,9 +865,12 @@ static int switch_step(int pid, const wx_t *w) {
     }
     sw.on = 0;
     if (w->target != -1 || w->forced != h || w->prev != h || w->next != h) return 0; /* a mission took over */
-    give_look(pid, sw.shown, look_of(sw.helper));
+    /* The types shown before now look like the helper, so going back to them shows nothing */
+    look_t l = look_of(sw.helper);
+    give_look(pid, (uint32_t)sw.next, l);
+    if (sw.prev >= 0) give_look(pid, (uint32_t)sw.prev, l);
     if (sw.forced >= 0) {
-        int32_t two[2] = {(int32_t)sw.shown, (int32_t)sw.shown};
+        int32_t two[2] = {sw.wprev, sw.wnext};
         wr(pid, WX_PREV, two, sizeof(two));
     }
     wr(pid, WX_FORCED, &sw.forced, 4);
@@ -885,6 +902,7 @@ int main(void) {
         log_line("could not take the debugger rights (authid was 0x%016llx)", (unsigned long long)own);
 
     int last_pid = 0, warned = 0, painted = 0, was_mode = -1;
+    int first_pass = 1; /* the game may already be running: then it is not fresh */
     /* fresh: the game just started or a save loaded, so the first change can be instant (nobody is
      * looking at the sky); restoring: going back to the game's own weather */
     int fresh = 0, restoring = 0;
@@ -992,7 +1010,7 @@ int main(void) {
             painted = 0;
             restoring = 0;
             sw.on = 0;
-            fresh = 1;
+            fresh = !first_pass; /* a game that starts now is still loading */
             snap.valid = 0;
             shown.base = -1;
             if (pid) log_line("game process %d", pid);
@@ -1022,25 +1040,29 @@ int main(void) {
                     /* The types on screen are left alone; they change through the game's own blend */
                     wx_t w;
                     int have_wx = !fresh && wx_read(pid, &w);
-                    int skip_a = -1, skip_b = -1, left = 0;
-                    /* A blend that just ended: the game picks its own type again on its next frame */
+                    int left = 0, prev_shown = 0;
+                    /* A blend that just ended: the game picks its own types again on its next frame */
                     int just_done = have_wx && sw.on && switch_step(pid, &w);
                     if (just_done) log_line("the weather on screen finished blending");
+                    skips[0] = skips[1] = skips[2] = -1;
                     if (have_wx && (sw.on || just_done)) {
                         /* Blending, or just done: until the game's next frame the helper is still shown,
-                         * and then the old type again (with the helper's look) */
-                        skip_a = (int)sw.shown;
-                        skip_b = (int)sw.helper;
+                         * and then the types from before (with the helper's look) */
+                        skips[0] = sw.prev;
+                        skips[1] = sw.next;
+                        skips[2] = (int)sw.helper;
                     } else if (have_wx) {
-                        skip_a = regional(w.prev);
-                        skip_b = regional(w.next);
+                        /* next is always shown; prev only until the game's blend is done */
+                        prev_shown = w.interp < 1.0f && w.prev != w.next && regional(w.prev) >= 0;
+                        skips[0] = prev_shown ? regional(w.prev) : -1;
+                        skips[1] = regional(w.next);
                     }
                     const char *later = "; the weather on screen blends in";
 
                     const target_t *look = NULL;
                     if (want.base >= 0) {
                         if (!painted) {
-                            int changed = repair(pid, skip_a, skip_b);
+                            int changed = repair(pid);
                             if (changed > 0) log_line("%d weather fields mended: rainy types rain under a rainy sky", changed);
                             snap_take(pid);
                             snap_save();
@@ -1048,14 +1070,14 @@ int main(void) {
                         }
                         restoring = 0;
                         look = &want;
-                        int changed = apply(pid, look, skip_a, skip_b, &left);
+                        int changed = apply(pid, look, &left);
                         if (want.base != shown.base || want.particles != shown.particles) {
                             log_line("showing %s%s (%d fields%s)", real ? "real weather: " : "", want.name, changed,
                                      left ? later : "");
                             shown = want;
                         }
                     } else if (painted) {
-                        int changed = apply(pid, NULL, skip_a, skip_b, &left);
+                        int changed = apply(pid, NULL, &left);
                         if (!restoring) {
                             log_line("game weather back (%d fields%s)", changed, left ? later : "");
                             restoring = 1;
@@ -1068,16 +1090,16 @@ int main(void) {
                             unlink(SNAP_PATH);
                         }
                     } else {
-                        int changed = repair(pid, skip_a, skip_b);
+                        int changed = repair(pid);
                         if (changed > 0) log_line("%d weather fields mended: rainy types rain under a rainy sky", changed);
                     }
 
-                    /* The type on screen has an old look: blend it in, once the game shows one steady type
-                     * and runs no timed change of its own */
-                    if (left && have_wx && !sw.on && !just_done && w.target == -1 && w.prev == w.next && regional(w.prev) >= 0 &&
+                    /* The weather on screen has an old look: blend it in, unless a mission runs a timed
+                     * change of its own */
+                    if (left && have_wx && !sw.on && !just_done && w.target == -1 && regional(w.next) >= 0 &&
                         (painted || restoring) &&
-                        !same_look(look_of((uint32_t)w.prev), wanted((uint32_t)w.prev, look)) && now >= sw_retry) {
-                        if (switch_start(pid, &w, look, cfg.blend_sec)) {
+                        !same_look(look_of((uint32_t)w.next), wanted((uint32_t)w.next, look)) && now >= sw_retry) {
+                        if (switch_start(pid, &w, prev_shown, look, cfg.blend_sec)) {
                             log_line("the weather on screen blends in over %d s", cfg.blend_sec);
                         } else {
                             log_line("could not start the blend of the weather on screen, trying again in a minute");
@@ -1088,6 +1110,7 @@ int main(void) {
                 }
             }
         }
+        first_pass = 0;
         report_wr_fails();
         sleep(pid ? 5 : 10);
     }
