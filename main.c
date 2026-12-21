@@ -4,6 +4,8 @@
  * point at precipitation presets with zero rain, so the sky gets dark and nothing falls. Every few
  * seconds, while GTA VI runs, this points each dry rainy type at the game's own rainy base preset
  * and gives the thunder types rain particles. Port of KetcappDev/Larp-Universal-Rain-Fix (MIT).
+ * Most rainy types also carry a clear sky modifier (high pressure or clear), which kept a sunny
+ * sky over the rain; that modifier is taken off them, as the rainy base types have none.
  *
  * Weather mode (weather = in CONFIG_PATH, the game's own by default):
  *   real: the current weather of a real place (Open-Meteo, no key needed). The place is a city
@@ -13,6 +15,11 @@
  * Every regional weather type is pointed at the matching base preset and particles, so whatever
  * the game picks looks the same. Going back to the game's own weather puts every type back as it
  * was. The file is read every few seconds, so it can be switched with the game open.
+ *
+ * Smooth changes: the two types the game is showing (the one it blends from and the one it blends
+ * to) are left alone when the look changes, so the new look comes in through the game's own blend
+ * at its next weather change. If the game keeps the same weather for MAX_WAIT seconds, they are
+ * switched anyway.
  *
  * Only memory is changed, never a game file. If the game code does not match, nothing is written.
  */
@@ -38,7 +45,7 @@
 #include <ps5/kernel.h>
 #include <ps5/mdbg.h>
 
-#define VERSION "1.4"
+#define VERSION "1.5"
 #define LOG_PATH "/data/gta6-dynamic-weather.log"
 #define CONFIG_PATH "/data/gta6-dynamic-weather.ini"
 #define SNAP_PATH "/data/gta6-dynamic-weather.snap" /* original types while another weather is shown */
@@ -48,6 +55,7 @@
 #define TYPES_COUNT 0x0db96a00ULL /* u32 */
 #define TYPES_PTR 0x0db96a38ULL   /* pointer to the weather type records */
 #define TYPE_SIZE 0x38
+#define TYPE_ATMOS 0x04     /* u32, the type's atmosphere modifier hash (0 = none) */
 #define TYPE_PARTICLES 0x0c /* u32 hash */
 #define TYPE_PRESET 0x28    /* pointer, preset +0x18 is the rain amount */
 #define TYPE_KIND 0x30      /* pointer to the kind's name hash */
@@ -59,6 +67,13 @@
 #define RAIN_PARTICLES 0x20454440u
 #define HEAVY_PARTICLES 0x60ce51bbu
 #define STORM_PARTICLES 0x753496aeu
+#define ATMOS_CLEAR 0x85f8c434u /* joaat("w_mod_atmos_clear") */
+#define ATMOS_HIPR 0x11b494d3u  /* joaat("w_mod_atmos_hipr"), high pressure */
+
+/* The weather the game shows: the type it blends from, the type it blends to (s32 indexes) */
+#define WX_PREV 0x0db96d10ULL
+#define WX_NEXT 0x0db96d14ULL
+#define MAX_WAIT 600 /* seconds to wait for the game's own weather change before switching anyway */
 
 /* Base weather types (records 0..16) */
 enum { B_SUNNY = 1, B_FOG = 3, B_CLOUDS = 4, B_OVERCAST = 5, B_DRIZZLE = 7, B_RAIN = 8,
@@ -575,6 +590,30 @@ static uint32_t rec_particles(const uint8_t *tbl, uint32_t i) {
     return p;
 }
 
+static uint32_t rec_atmos(const uint8_t *tbl, uint32_t i) {
+    uint32_t a;
+    memcpy(&a, tbl + i * TYPE_SIZE + TYPE_ATMOS, 4);
+    return a;
+}
+
+/* Write one u32 or u64 field of record i, in the game and in our copy. Returns 1 when written. */
+static int set_field(int pid, uint32_t i, int off, const void *val, size_t len) {
+    uint8_t *rec = table + i * TYPE_SIZE + off;
+    if (memcmp(rec, val, len) == 0) return 0;
+    if (!wr(pid, tab_t + (uint64_t)i * TYPE_SIZE + (uint64_t)off, val, len)) return 0;
+    memcpy(rec, val, len);
+    return 1;
+}
+
+/* The two types the game shows now (it blends from one to the other), -1 when not known */
+static void on_screen(int pid, int *a, int *b) {
+    int32_t v[2] = {-1, -1};
+    *a = *b = -1;
+    if (!rd(pid, WX_PREV, v, 8)) return;
+    if (v[0] >= FIRST_REGIONAL && (uint32_t)v[0] < tab_n) *a = v[0];
+    if (v[1] >= FIRST_REGIONAL && (uint32_t)v[1] < tab_n) *b = v[1];
+}
+
 /* All rainy base presets rain: the layout is the one we know */
 static int bases_ok(int pid) {
     static const int bases[5] = {B_DRIZZLE, B_RAIN, B_THUNDERSTORM, B_HURRICANE, B_SHOWER};
@@ -583,40 +622,45 @@ static int bases_ok(int pid) {
     return 1;
 }
 
-/* Rain fix pass over the loaded table (kept in step with what is written).
+/* Rain fix pass over the loaded table (kept in step with what is written), except the types skip_a and
+ * skip_b (on screen, -1 for none), which the next pass after the game moves on gets.
  * Returns the number of fields changed. */
-static int repair(int pid) {
+static int repair(int pid, int skip_a, int skip_b) {
     int changed = 0;
     for (uint32_t i = FIRST_REGIONAL; i < tab_n; i++) {
+        if ((int)i == skip_a || (int)i == skip_b) continue;
         uint8_t *rec = table + i * TYPE_SIZE;
         uint64_t kind_ptr, preset = rec_preset(table, i);
-        uint32_t kind = 0, particles = rec_particles(table, i);
+        uint32_t kind = 0, particles = rec_particles(table, i), atmos = rec_atmos(table, i);
         memcpy(&kind_ptr, rec + TYPE_KIND, 8);
         if (!valid_ptr(kind_ptr) || !rd(pid, kind_ptr, &kind, 4)) continue;
         int base = rainy_base(kind);
         if (base < 0) continue;
-        uint64_t slot = tab_t + (uint64_t)i * TYPE_SIZE;
         if (rain_of(pid, preset) == 0) {
             uint64_t bp = rec_preset(table, (uint32_t)base);
-            if (wr(pid, slot + TYPE_PRESET, &bp, 8)) {
-                memcpy(rec + TYPE_PRESET, &bp, 8);
-                changed++;
-            }
+            changed += set_field(pid, i, TYPE_PRESET, &bp, 8);
         }
         if (is_thunder(kind) && particles == NO_PARTICLES) {
             uint32_t storm = STORM_PARTICLES;
-            if (wr(pid, slot + TYPE_PARTICLES, &storm, 4)) {
-                memcpy(rec + TYPE_PARTICLES, &storm, 4);
-                changed++;
-            }
+            changed += set_field(pid, i, TYPE_PARTICLES, &storm, 4);
+        }
+        /* A clear sky modifier keeps the sun out over the rain; the rainy base types have none */
+        if (atmos == ATMOS_CLEAR || atmos == ATMOS_HIPR) {
+            uint32_t none = rec_atmos(table, (uint32_t)base);
+            changed += set_field(pid, i, TYPE_ATMOS, &none, 4);
         }
     }
     return changed;
 }
 
+static int rainy_look(const target_t *tg) {
+    return tg->base == B_DRIZZLE || tg->base == B_SHOWER || tg->base == B_RAIN || tg->base == B_THUNDERSTORM ||
+           tg->base == B_HURRICANE;
+}
+
 /* ---------- original types while real weather is shown ---------- */
 
-#define SNAP_MAGIC 0x31534752u /* "RGS1" */
+#define SNAP_MAGIC 0x32534752u /* "RGS2" */
 
 static struct {
     int valid, pid;
@@ -624,6 +668,7 @@ static struct {
     uint64_t t;
     uint64_t preset[MAX_TYPES];
     uint32_t particles[MAX_TYPES];
+    uint32_t atmos[MAX_TYPES];
 } snap;
 
 static void snap_take(int pid) {
@@ -634,6 +679,7 @@ static void snap_take(int pid) {
     for (uint32_t i = 0; i < tab_n; i++) {
         snap.preset[i] = rec_preset(table, i);
         snap.particles[i] = rec_particles(table, i);
+        snap.atmos[i] = rec_atmos(table, i);
     }
 }
 
@@ -647,6 +693,7 @@ static void snap_save(void) {
     fwrite(&snap.t, 8, 1, f);
     fwrite(snap.preset, 8, snap.n, f);
     fwrite(snap.particles, 4, snap.n, f);
+    fwrite(snap.atmos, 4, snap.n, f);
     fclose(f);
 }
 
@@ -659,7 +706,8 @@ static int snap_load(int pid) {
     uint64_t t = 0;
     int ok = fread(&magic, 4, 1, f) == 1 && fread(&p, 4, 1, f) == 1 && fread(&n, 4, 1, f) == 1 &&
              fread(&t, 8, 1, f) == 1 && magic == SNAP_MAGIC && p == pid && n == tab_n && t == tab_t &&
-             fread(snap.preset, 8, n, f) == n && fread(snap.particles, 4, n, f) == n;
+             fread(snap.preset, 8, n, f) == n && fread(snap.particles, 4, n, f) == n &&
+             fread(snap.atmos, 4, n, f) == n;
     fclose(f);
     if (ok) {
         snap.valid = 1;
@@ -673,37 +721,44 @@ static int snap_load(int pid) {
     return ok;
 }
 
-/* Put every type back as the snapshot has it. Returns the number of fields written. */
-static int restore(int pid) {
+/* Put every type back as the snapshot has it, except the types skip_a and skip_b (on screen, -1 for none).
+ * Returns the number of fields written; *left gets the number of types still waiting. */
+static int restore(int pid, int skip_a, int skip_b, int *left) {
     int changed = 0;
+    *left = 0;
     for (uint32_t i = FIRST_REGIONAL; i < snap.n; i++) {
-        uint64_t slot = snap.t + (uint64_t)i * TYPE_SIZE;
-        if (rec_preset(table, i) != snap.preset[i] && wr(pid, slot + TYPE_PRESET, &snap.preset[i], 8)) {
-            memcpy(table + i * TYPE_SIZE + TYPE_PRESET, &snap.preset[i], 8);
-            changed++;
+        int differs = rec_preset(table, i) != snap.preset[i] || rec_particles(table, i) != snap.particles[i] ||
+                      rec_atmos(table, i) != snap.atmos[i];
+        if (!differs) continue;
+        if ((int)i == skip_a || (int)i == skip_b) {
+            (*left)++;
+            continue;
         }
-        if (rec_particles(table, i) != snap.particles[i] && wr(pid, slot + TYPE_PARTICLES, &snap.particles[i], 4)) {
-            memcpy(table + i * TYPE_SIZE + TYPE_PARTICLES, &snap.particles[i], 4);
-            changed++;
-        }
+        changed += set_field(pid, i, TYPE_PRESET, &snap.preset[i], 8);
+        changed += set_field(pid, i, TYPE_PARTICLES, &snap.particles[i], 4);
+        changed += set_field(pid, i, TYPE_ATMOS, &snap.atmos[i], 4);
     }
     return changed;
 }
 
-/* Point every regional type at the target look. Returns the number of fields written. */
-static int paint(int pid, const target_t *tg) {
+/* Point every regional type at the target look, except the types skip_a and skip_b (on screen, -1 for
+ * none). A rainy look takes the clear sky modifiers off; any other look keeps each type's own.
+ * Returns the number of fields written; *left gets the number of types still waiting. */
+static int paint(int pid, const target_t *tg, int skip_a, int skip_b, int *left) {
     uint64_t bp = rec_preset(table, (uint32_t)tg->base);
-    int changed = 0;
+    int rainy = rainy_look(tg), changed = 0;
+    *left = 0;
     for (uint32_t i = FIRST_REGIONAL; i < tab_n; i++) {
-        uint64_t slot = tab_t + (uint64_t)i * TYPE_SIZE;
-        if (rec_preset(table, i) != bp && wr(pid, slot + TYPE_PRESET, &bp, 8)) {
-            memcpy(table + i * TYPE_SIZE + TYPE_PRESET, &bp, 8);
-            changed++;
+        uint32_t atmos = rainy ? rec_atmos(table, (uint32_t)tg->base) : snap.atmos[i];
+        int differs = rec_preset(table, i) != bp || rec_particles(table, i) != tg->particles || rec_atmos(table, i) != atmos;
+        if (!differs) continue;
+        if ((int)i == skip_a || (int)i == skip_b) {
+            (*left)++;
+            continue;
         }
-        if (rec_particles(table, i) != tg->particles && wr(pid, slot + TYPE_PARTICLES, &tg->particles, 4)) {
-            memcpy(table + i * TYPE_SIZE + TYPE_PARTICLES, &tg->particles, 4);
-            changed++;
-        }
+        changed += set_field(pid, i, TYPE_PRESET, &bp, 8);
+        changed += set_field(pid, i, TYPE_PARTICLES, &tg->particles, 4);
+        changed += set_field(pid, i, TYPE_ATMOS, &atmos, 4);
     }
     return changed;
 }
@@ -733,6 +788,10 @@ int main(void) {
         log_line("could not take the debugger rights (authid was 0x%016llx)", (unsigned long long)own);
 
     int last_pid = 0, warned = 0, painted = 0, was_mode = -1;
+    /* fresh: the game just started, so the first change needs no waiting; restoring: going back to the
+     * game's own weather, some types still waiting; wait_since: when on-screen types started waiting */
+    int fresh = 0, restoring = 0;
+    time_t wait_since = 0;
     int code = -1, fail_streak = 0;
     time_t next_fetch = 0, last_good = 0;
     /* The place: a looked up city, or the coordinates from the file */
@@ -834,6 +893,9 @@ int main(void) {
             last_pid = pid;
             warned = 0;
             painted = 0;
+            restoring = 0;
+            wait_since = 0;
+            fresh = 1;
             snap.valid = 0;
             shown.base = -1;
             if (pid) log_line("game process %d", pid);
@@ -849,6 +911,9 @@ int main(void) {
                     if (snap.valid && (snap.n != tab_n || snap.t != tab_t)) {
                         snap.valid = 0;
                         painted = 0;
+                        restoring = 0;
+                        wait_since = 0;
+                        fresh = 1; /* a save load: nobody is watching the sky */
                         shown.base = -1;
                     }
                     /* Restarted while real weather was shown: take the originals back from the file */
@@ -857,31 +922,57 @@ int main(void) {
                         log_line("found the saved original weather types");
                     }
 
+                    /* The types on screen wait for the game's own next change, unless the game just
+                     * started or they waited MAX_WAIT seconds already */
+                    int skip_a = -1, skip_b = -1, left = 0, forced = wait_since && now - wait_since >= MAX_WAIT;
+                    if (!fresh && !forced) on_screen(pid, &skip_a, &skip_b);
+
                     if (want.base >= 0) {
                         if (!painted) {
-                            int changed = repair(pid);
-                            if (changed > 0) log_line("%d weather fields mended: rainy types rain, thunder rains", changed);
+                            int changed = repair(pid, skip_a, skip_b);
+                            if (changed > 0) log_line("%d weather fields mended: rainy types rain under a rainy sky", changed);
                             snap_take(pid);
                             snap_save();
                             painted = 1;
                         }
-                        int changed = paint(pid, &want);
-                        if (want.base != shown.base || want.particles != shown.particles) {
-                            log_line("showing %s%s (%d fields)", real ? "real weather: " : "", want.name, changed);
+                        restoring = 0;
+                        int is_new = want.base != shown.base || want.particles != shown.particles;
+                        if (is_new) wait_since = 0;
+                        int changed = paint(pid, &want, skip_a, skip_b, &left);
+                        if (is_new) {
+                            log_line("showing %s%s (%d fields%s)", real ? "real weather: " : "", want.name, changed,
+                                     left ? "; the weather on screen changes at the game's next weather change" : "");
                             shown = want;
                         }
-                    } else {
-                        if (painted) {
-                            int changed = restore(pid);
-                            log_line("game weather back (%d fields)", changed);
+                    } else if (painted) {
+                        int changed = restore(pid, skip_a, skip_b, &left);
+                        if (!restoring) {
+                            log_line("game weather back (%d fields%s)", changed,
+                                     left ? "; the weather on screen changes at the game's next weather change" : "");
+                            restoring = 1;
+                            wait_since = 0;
+                        }
+                        if (!left) {
                             painted = 0;
+                            restoring = 0;
                             snap.valid = 0;
                             shown.base = -1;
                             unlink(SNAP_PATH);
                         }
-                        int changed = repair(pid);
-                        if (changed > 0) log_line("%d weather fields mended: rainy types rain, thunder rains", changed);
+                    } else {
+                        int changed = repair(pid, skip_a, skip_b);
+                        if (changed > 0) log_line("%d weather fields mended: rainy types rain under a rainy sky", changed);
                     }
+
+                    if (left && !wait_since) {
+                        wait_since = now;
+                    } else if (!left && wait_since) {
+                        log_line(forced ? "the weather on screen switched after waiting %d min for the game"
+                                        : "the weather on screen switched with the game's own change",
+                                 MAX_WAIT / 60);
+                        wait_since = 0;
+                    }
+                    fresh = 0;
                 }
             }
         }

@@ -6,11 +6,15 @@ the weather: the game's own, the real weather of your city, or one look all the 
 - **Rain that actually falls (always on).** In the current build, most rainy weather types point
   at presets with no rain at all: the sky goes dark, a few drops fall and that is it. The payload
   points them back at the game's own rainy presets, so rain, showers and thunderstorms pour again.
+  Most of them also carry a clear sky modifier (high pressure), which kept the sun out over the
+  rain; that modifier is taken off, so the sky clouds over when it rains.
 - **Real weather.** Write the name of your city, and the payload asks
   [Open-Meteo](https://open-meteo.com/) (free, no account, no key) what the sky looks like there
   right now. Sun, clouds, fog, drizzle, rain or a thunderstorm in that city means the same in
   Leonida.
 - **Your own weather.** Pick one look (a sunny day, thick fog, a thunderstorm...) and keep it.
+- **Smooth changes.** A new look comes in through the game's own weather blend instead of
+  popping in.
 
 It only touches the game's memory while it runs. No game file is changed, and if the game's code
 is not the exact version it knows, it writes nothing at all.
@@ -42,7 +46,9 @@ As soon as ps5debug-NG is up, the next write works and the log says
 1. Download `gta6-dynamic-weather.elf` from the [latest release](../../releases/latest).
 2. Send it to your ELF loader like any other payload, for example with an autoloader, a payload
    manager, or `nc <ps5-ip> 9021 < gta6-dynamic-weather.elf`.
-3. Load ps5debug-NG too, if it is not already in your autoloader.
+3. Load ps5debug-NG too. The easiest is to put both in your autoloader, ps5debug-NG first.
+
+To update, stop the running copy (or restart the console) and load the new one.
 
 The payload stays in the background and waits for the game, so it can start at boot, before or
 after GTA VI. A second copy notices the first one and exits.
@@ -110,7 +116,13 @@ How the real sky maps to the game:
 
 ### Good to know
 
-- A change is instant, not a slow blend, and it also applies during missions.
+- A change comes in smoothly. The game always shows two weather types, the one it blends from
+  and the one it blends to; those two are left alone, and every other type gets the new look. At
+  the game's next weather change it blends into the new look on its own. If the game keeps the
+  same weather for 10 minutes, the two on screen switch anyway (that one change is instant).
+  Right after the game starts or a save loads, everything switches at once, while nobody is
+  looking at the sky.
+- Changes also apply during missions.
 - Only the weather changes. The time of day is still the game's own.
 - With `weather = real`, if the weather service cannot be reached for two hours, the game's own
   weather comes back until it answers again.
@@ -130,14 +142,16 @@ How the real sky maps to the game:
 A typical log:
 
 ```
-GTA VI Dynamic Weather v1.4 started
+GTA VI Dynamic Weather v1.5 started
 weather: real (every 15 min)
 city: Curitiba, Paraná, Brazil (-25.4278, -49.2731)
 real weather: code 0 (sun)
 game process 106
+40 weather fields mended: rainy types rain under a rainy sky
 showing real weather: sun (206 fields)
-weather: always thunderstorm
-showing thunderstorm (302 fields)
+weather: always rain
+showing rain (402 fields; the weather on screen changes at the game's next weather change)
+the weather on screen switched with the game's own change
 ```
 
 ## Building
@@ -164,9 +178,11 @@ preset (the look, with its rain amount) and a particle set.
 | Type count (u32) | `0x0db96a00` |
 | Pointer to the type records | `0x0db96a38` |
 | Record size | `0x38` |
+| Atmosphere modifier hash (u32, 0 = none) | record `+0x04` |
 | Particles hash (u32) | record `+0x0c` |
 | Preset pointer | record `+0x28` (preset `+0x18` is the rain amount) |
 | Pointer to the kind's name hash | record `+0x30` |
+| The two types on screen (s32: blending from, blending to) | `0x0db96d10`, `0x0db96d14` |
 | Code check | 7 bytes at `0x018f27bb`: `48 8b 05 76 42 2a 0c` |
 
 Base types: 1 sunny, 2 misty, 3 fog, 4 clouds, 5 overcast, 7 drizzle, 8 rain, 9 dry thunder,
@@ -174,9 +190,14 @@ Base types: 1 sunny, 2 misty, 3 fog, 4 clouds, 5 overcast, 7 drizzle, 8 rain, 9 
 
 - **Rain:** every regional type whose kind is rainy (rain, heavy rain, shower, drizzle,
   thunderstorm, tropical storm, thunder) but whose preset has zero rain is pointed at the matching
-  base preset. Thunder types with no particles get the storm particles.
+  base preset. Thunder types with no particles get the storm particles. Rainy types whose
+  atmosphere modifier is `w_mod_atmos_hipr` (high pressure, `0x11b494d3`) or `w_mod_atmos_clear`
+  (`0x85f8c434`) get none, like the rainy base types. On 01.002.002 that is 40 of the 53 rainy
+  types, including every rain, heavy rain, thunder and thunderstorm type.
 - **Real or chosen weather:** every regional type is pointed at the base preset and particles of
-  that look, so whichever type the game picks next looks the same.
+  that look, so whichever type the game picks next looks the same. A rainy look also takes the
+  atmosphere modifiers off; any other look keeps each type's own. The two types on screen wait
+  for the game's next change (see Good to know).
 
 The PS5 addresses are the PC 1.0.2.1 ones plus `0x3050b80`.
 

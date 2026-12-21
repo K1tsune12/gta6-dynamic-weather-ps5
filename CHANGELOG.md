@@ -1,7 +1,15 @@
 # Changelog
 
-## Unreleased
+## 1.5
 
+- Rain under a rainy sky: 40 rainy types (every rain, heavy rain, thunder and thunderstorm type,
+  and many showers) carried a clear sky modifier (high pressure or clear), so it rained under a
+  sunny sky. Their modifier is now taken off, like the rainy base types have it.
+- Smooth changes: with `real` or a chosen look, the two weather types on screen wait for the
+  game's own next weather change, so the new look blends in instead of popping in. After 10
+  minutes without a change they switch anyway. Going back to `game` works the same way.
+- The types on screen are also left alone by the rain fix until the game moves on, so loading the
+  payload mid-game does not change the sky at once.
 - `weather = hurricane`: the game's own hurricane preset with storm particles. Real weather never
   picks it, since no WMO code means a hurricane.
 
